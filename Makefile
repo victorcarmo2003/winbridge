@@ -3,7 +3,7 @@ MINGW   ?= x86_64-w64-mingw32-gcc
 DLLTOOL ?= x86_64-w64-mingw32-dlltool
 PYTHON  ?= python3
 CFLAGS  ?= -O2 -g
-CFLAGS  += -std=gnu11 -Wall -Wextra -Wno-format-truncation -Isrc -Iinclude -I$(GEN)
+CFLAGS  += -std=gnu11 -Wall -Wextra -Wno-format-truncation -Isrc -Iinclude -I$(GEN) -idirafter third_party/dxvk/include/vulkan/include
 LDFLAGS ?=
 
 BUILD   := build
@@ -411,11 +411,13 @@ $(LIB)/libvulkan-1.a: $(VULKAN1)
 all: $(VULKAN1)
 
 # the Khronos headers for the PE tests (mingw has none): the host's, unchanged
-VK_HEADERS := /usr/include/vulkan
+# the system's vulkan-headers, or the copy DXVK carries when they are not installed
+VK_SYS := $(if $(wildcard /usr/include/vulkan/vulkan.h),/usr/include,$(CURDIR)/third_party/dxvk/include/vulkan/include)
+VK_HEADERS := $(VK_SYS)/vulkan
 $(GEN)/vkinc/.stamp:
 	@mkdir -p $(GEN)/vkinc
 	ln -sfn $(VK_HEADERS) $(GEN)/vkinc/vulkan
-	[ ! -d /usr/include/vk_video ] || ln -sfn /usr/include/vk_video $(GEN)/vkinc/vk_video
+	[ ! -d $(VK_SYS)/vk_video ] || ln -sfn $(VK_SYS)/vk_video $(GEN)/vkinc/vk_video
 	@touch $@
 
 # ---- tests (linked against OUR import libraries: a missing export fails the build)
