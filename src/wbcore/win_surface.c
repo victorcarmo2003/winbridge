@@ -34,7 +34,9 @@ int surface_resize(wwin *w, int cw, int ch)
     if (base == MAP_FAILED) { if (fd >= 0) close(fd); return -1; }
     struct wb_shared_hdr *hdr = fd >= 0 ? base : NULL;
     uint32_t *bits = hdr ? (uint32_t *)((char *)base + WB_SHARED_HDR) : base;
-    for (size_t i = 0; i < (size_t)cw * ch; i++) bits[i] = 0xFFFFFFFF;
+    /* what no one paints shows black, as under Windows' compositor: Studio's
+     * dark panels leave gaps around their D3D children, and white showed there */
+    for (size_t i = 0; i < (size_t)cw * ch; i++) bits[i] = 0xFF000000;
     if (s->bits) {
         int cpw = s->width < cw ? s->width : cw, cph = s->height < ch ? s->height : ch;
         for (int y = 0; y < cph; y++) memcpy(bits + (size_t)y * cw, s->bits + (size_t)y * s->stride, (size_t)cpw * 4);
