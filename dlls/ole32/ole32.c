@@ -1,7 +1,8 @@
 /* ole32.c - the COM runtime corner GUI frameworks use: apartment
  * bookkeeping (no marshalling; class objects are in com.c), the task
  * allocator, GUIDs, and an OLE clipboard bridged to the user32 clipboard
- * (CF_UNICODETEXT). Drag and drop is accepted and never starts.
+ * (CF_UNICODETEXT). Drag and drop: files dropped from other programs reach
+ * the IDropTarget a window registered; dragging out never starts.
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 #define WB_MINIDLL_MAIN
@@ -23,6 +24,11 @@ IMPORT HANDLE SetClipboardData(UINT, HANDLE);
 IMPORT BOOL   IsClipboardFormatAvailable(UINT);
 IMPORT BOOLEAN SystemFunction036(PVOID, ULONG);
 IMPORT DWORD  GetCurrentThreadId(void);
+IMPORT BOOL   SetPropW(HWND, LPCWSTR, HANDLE);
+IMPORT HANDLE GetPropW(HWND, LPCWSTR);
+IMPORT HANDLE RemovePropW(HWND, LPCWSTR);
+IMPORT HWND   GetAncestor(HWND, UINT);
+IMPORT HWND   WindowFromPoint(POINT);
 
 #define CO_E_NOTINITIALIZED   ((HRESULT)0x800401F0)
 #define REGDB_E_CLASSNOTREG   ((HRESULT)0x80040154)
@@ -275,19 +281,25 @@ static const IID IID_IEnumFORMATETC = OLE_IID(0x00000103);
 
 /* -- enumerator over the formats the user32 clipboard has (text only) -- */
 
-struct fmt_enum { IEnumFORMATETC iface; LONG refs; ULONG pos, count; };
+struct fmt_enum { IEnumFORMATETC iface; LONG refs; ULONG pos, count; WORD cf; };
 
 static const IEnumFORMATETCVtbl fmt_enum_vtbl;
 
-static IEnumFORMATETC *fmt_enum_new(ULONG pos)
+static IEnumFORMATETC *fmt_enum_new_cf(WORD cf, ULONG count, ULONG pos)
 {
     struct fmt_enum *e = heap_alloc(sizeof *e);
     if (!e) return NULL;
     e->iface.lpVtbl = &fmt_enum_vtbl;
     e->refs = 1;
     e->pos = pos;
-    e->count = IsClipboardFormatAvailable(CF_UNICODETEXT) ? 1 : 0;
+    e->count = count;
+    e->cf = cf;
     return &e->iface;
+}
+
+static IEnumFORMATETC *fmt_enum_new(ULONG pos)
+{
+    return fmt_enum_new_cf(CF_UNICODETEXT, IsClipboardFormatAvailable(CF_UNICODETEXT) ? 1 : 0, pos);
 }
 
 static HRESULT fe_qi(IEnumFORMATETC *self, REFIID iid, void **out)
@@ -312,7 +324,7 @@ static HRESULT fe_next(IEnumFORMATETC *self, ULONG n, FORMATETC *out, ULONG *fet
     struct fmt_enum *e = (struct fmt_enum *)self;
     ULONG got = 0;
     while (got < n && e->pos < e->count) {
-        FORMATETC f = { CF_UNICODETEXT, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+        FORMATETC f = { e->cf, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
         out[got++] = f;
         e->pos++;
     }
@@ -329,7 +341,8 @@ static HRESULT fe_skip(IEnumFORMATETC *self, ULONG n)
 static HRESULT fe_reset(IEnumFORMATETC *self) { ((struct fmt_enum *)self)->pos = 0; return S_OK; }
 static HRESULT fe_clone(IEnumFORMATETC *self, IEnumFORMATETC **out)
 {
-    *out = fmt_enum_new(((struct fmt_enum *)self)->pos);
+    struct fmt_enum *e = (struct fmt_enum *)self;
+    *out = fmt_enum_new_cf(e->cf, e->count, e->pos);
     return *out ? S_OK : E_OUTOFMEMORY;
 }
 
@@ -467,10 +480,187 @@ EXPORT HRESULT OleFlushClipboard(void)
     return S_OK;
 }
 
-/* ---------------- drag and drop: accepted, never starts ---------------- */
+/* ---------------- drag and drop ----------------
+ * RegisterDragDrop keeps the target in the window's property, as Windows
+ * does. A drag of files from another program arrives as WB_WM_DND on the
+ * window's thread (user32 calls WbDndMessage): the target of the window
+ * under the cursor gets DragEnter/DragOver/DragLeave/Drop with a data object
+ * that offers CF_HDROP. Dragging out of the program never starts. */
 
-EXPORT HRESULT RegisterDragDrop(HWND hwnd, IUnknown *target) { (void)hwnd; (void)target; return S_OK; }
-EXPORT HRESULT RevokeDragDrop(HWND hwnd) { (void)hwnd; return S_OK; }
+#define CF_HDROP 15
+#define DROPEFFECT_NONE 0
+#define DROPEFFECT_COPY 1
+#define MK_LBUTTON 0x0001
+#define DRAGDROP_E_NOTREGISTERED     ((HRESULT)0x80040100)
+#define DRAGDROP_E_ALREADYREGISTERED ((HRESULT)0x80040101)
+#define DRAGDROP_E_INVALIDHWND       ((HRESULT)0x80040102)
+
+typedef struct { LONG x, y; } POINTL;
+typedef struct IDropTarget IDropTarget;
+typedef struct {
+    HRESULT (*QueryInterface)(IDropTarget *, REFIID, void **);
+    ULONG   (*AddRef)(IDropTarget *);
+    ULONG   (*Release)(IDropTarget *);
+    HRESULT (*DragEnter)(IDropTarget *, IDataObject *, DWORD, POINTL, DWORD *);
+    HRESULT (*DragOver)(IDropTarget *, DWORD, POINTL, DWORD *);
+    HRESULT (*DragLeave)(IDropTarget *);
+    HRESULT (*Drop)(IDropTarget *, IDataObject *, DWORD, POINTL, DWORD *);
+} IDropTargetVtbl;
+struct IDropTarget { const IDropTargetVtbl *lpVtbl; };
+
+static const WCHAR drop_prop[] = L"OleDropTargetInterface";
+
+EXPORT HRESULT RegisterDragDrop(HWND hwnd, IUnknown *target)
+{
+    if (!target) return E_INVALIDARG;
+    if (!hwnd) return DRAGDROP_E_INVALIDHWND;
+    if (GetPropW(hwnd, drop_prop)) return DRAGDROP_E_ALREADYREGISTERED;
+    if (!SetPropW(hwnd, drop_prop, target)) return DRAGDROP_E_INVALIDHWND;
+    target->lpVtbl->AddRef(target);
+    return S_OK;
+}
+
+EXPORT HRESULT RevokeDragDrop(HWND hwnd)
+{
+    IUnknown *t = RemovePropW(hwnd, drop_prop);
+    if (!t) return DRAGDROP_E_NOTREGISTERED;
+    t->lpVtbl->Release(t);
+    return S_OK;
+}
+
+/* -- the data object of a drag: CF_HDROP only -- */
+
+struct dnd_obj { IDataObject iface; LONG refs; HANDLE files; };
+
+static HRESULT dn_qi(IDataObject *self, REFIID iid, void **out)
+{
+    if (guid_eq(iid, &IID_IUnknown) || guid_eq(iid, &IID_IDataObject)) { self->lpVtbl->AddRef(self); *out = self; return S_OK; }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG dn_addref(IDataObject *self) { return (ULONG)__atomic_add_fetch(&((struct dnd_obj *)self)->refs, 1, __ATOMIC_ACQ_REL); }
+static ULONG dn_release(IDataObject *self)
+{
+    struct dnd_obj *d = (struct dnd_obj *)self;
+    LONG n = __atomic_sub_fetch(&d->refs, 1, __ATOMIC_ACQ_REL);
+    if (!n) { if (d->files) GlobalFree(d->files); heap_free(d); }
+    return (ULONG)n;
+}
+static HRESULT dn_query(IDataObject *self, FORMATETC *f)
+{
+    (void)self;
+    if (!f) return E_INVALIDARG;
+    if (f->cfFormat != CF_HDROP) return DV_E_FORMATETC;
+    if (!(f->tymed & TYMED_HGLOBAL)) return DV_E_TYMED;
+    return S_OK;
+}
+static HRESULT dn_get(IDataObject *self, FORMATETC *f, STGMEDIUM *m)
+{
+    struct dnd_obj *d = (struct dnd_obj *)self;
+    HRESULT hr = dn_query(self, f);
+    if (hr) return hr;
+    if (!m) return E_INVALIDARG;
+    SIZE_T n = GlobalSize(d->files);
+    void *s = GlobalLock(d->files);
+    HANDLE copy = s ? GlobalAlloc(GMEM_MOVEABLE, n) : NULL;
+    if (copy) { memcpy(GlobalLock(copy), s, n); GlobalUnlock(copy); }
+    if (s) GlobalUnlock(d->files);
+    if (!copy) return E_OUTOFMEMORY;
+    m->tymed = TYMED_HGLOBAL;
+    m->hGlobal = copy;
+    m->pUnkForRelease = NULL;
+    return S_OK;
+}
+static HRESULT dn_enum(IDataObject *self, DWORD dir, IEnumFORMATETC **out)
+{
+    (void)self;
+    if (!out) return E_INVALIDARG;
+    if (dir != 1 /* DATADIR_GET */) { *out = NULL; return E_NOTIMPL; }
+    *out = fmt_enum_new_cf(CF_HDROP, 1, 0);
+    return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static const IDataObjectVtbl dnd_vtbl = {
+    dn_qi, dn_addref, dn_release, dn_get, cb_get_here, dn_query, cb_canon, cb_set, dn_enum,
+    cb_dadvise, cb_dunadvise, cb_enumdadvise,
+};
+
+/* -- the drag in progress (on the window thread that gets WB_WM_DND) -- */
+
+static struct dnd_obj *dnd_data;        /* this drag's data object */
+static IDropTarget *dnd_target;         /* the target the cursor is over, AddRef'd */
+static DWORD dnd_effect;                /* what it last said it would do */
+
+static void dnd_leave_target(void)
+{
+    IDropTarget *t = dnd_target;
+    dnd_target = NULL;
+    if (t) { t->lpVtbl->DragLeave(t); t->lpVtbl->Release(t); }
+}
+
+static void dnd_finish(void)
+{
+    if (dnd_data) dn_release(&dnd_data->iface);
+    dnd_data = NULL;
+}
+
+static IDropTarget *target_at(POINT pt)
+{
+    for (HWND h = WindowFromPoint(pt); h; h = GetAncestor(h, 1 /* GA_PARENT */)) {
+        IDropTarget *t = GetPropW(h, drop_prop);
+        if (t) return t;
+    }
+    return NULL;
+}
+
+/* kind: 1 enter (files: the CF_HDROP HGLOBAL, ours now), 2 over, 3 leave, 4 drop;
+ * lp: the cursor in screen pixels */
+EXPORT void WbDndMessage(HWND top, WPARAM kind, LPARAM lp, HANDLE files)
+{
+    (void)top;
+    POINT pt = { (SHORT)(lp & 0xFFFF), (SHORT)((lp >> 16) & 0xFFFF) };
+    POINTL pl = { pt.x, pt.y };
+    if (kind == 1) {
+        dnd_leave_target();
+        dnd_finish();
+        struct dnd_obj *d = heap_alloc(sizeof *d);
+        if (!d) { GlobalFree(files); return; }
+        d->iface.lpVtbl = &dnd_vtbl;
+        d->refs = 1;
+        d->files = files;
+        dnd_data = d;
+    }
+    if (!dnd_data) return;
+    if (kind == 3) { dnd_leave_target(); dnd_finish(); return; }
+
+    IDropTarget *t = target_at(pt);
+    DWORD keys = kind == 4 ? 0 : MK_LBUTTON;
+    if (t != dnd_target) {                       /* entered another window's target */
+        dnd_leave_target();
+        if (t) {
+            t->lpVtbl->AddRef(t);
+            dnd_target = t;
+            dnd_effect = DROPEFFECT_COPY;
+            if (t->lpVtbl->DragEnter(t, &dnd_data->iface, MK_LBUTTON, pl, &dnd_effect) != S_OK) dnd_effect = DROPEFFECT_NONE;
+        }
+    } else if (t && kind == 2) {
+        dnd_effect = DROPEFFECT_COPY;
+        if (t->lpVtbl->DragOver(t, keys, pl, &dnd_effect) != S_OK) dnd_effect = DROPEFFECT_NONE;
+    }
+    if (kind == 4) {
+        IDropTarget *d = dnd_target;
+        dnd_target = NULL;
+        if (d) {
+            if (dnd_effect & DROPEFFECT_COPY) {
+                DWORD eff = DROPEFFECT_COPY;
+                d->lpVtbl->Drop(d, &dnd_data->iface, keys, pl, &eff);
+            } else d->lpVtbl->DragLeave(d);
+            d->lpVtbl->Release(d);
+        }
+        dnd_finish();
+    }
+}
+
 
 EXPORT HRESULT DoDragDrop(IDataObject *obj, IUnknown *source, DWORD allowed, DWORD *effect)
 {

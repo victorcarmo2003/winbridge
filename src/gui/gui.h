@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include "wb/guiinfo.h"
 
-#define WB_GUI_VERSION 9
+#define WB_GUI_VERSION 10
 
 enum wb_ptr_kind { WB_PTR_ENTER = 1, WB_PTR_LEAVE, WB_PTR_MOTION, WB_PTR_BUTTON, WB_PTR_WHEEL, WB_PTR_HWHEEL,
                    WB_PTR_RELATIVE /* v7: pointer locked, x/y = motion in pixels */,
@@ -51,6 +51,9 @@ typedef struct {
      * can report modifiers with no key events for them (Hyprland's sendshortcut,
      * keys already held when the focus enters) */
     void (*mods)(uint32_t win, uint32_t mods);
+    /* drag and drop of files (v10): kind WB_DND_*, x/y in surface pixels;
+     * uris: the text/uri-list of the drag, on WB_DND_ENTER only (else NULL) */
+    void (*dnd)(uint32_t win, int kind, int x, int y, const char *uris);
 } wb_gui_host;
 
 #define WB_MOD_SHIFT 0x1

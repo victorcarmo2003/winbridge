@@ -274,7 +274,7 @@ Com display, o EGL usa a plataforma Wayland sobre o próprio `wl_display` do dri
 
 - Popup reaproveitado (menus do Qt) é movido no driver ao reaparecer: um `SetWindowPos` com a janela escondida não chegava ao Wayland e o menu abria na posição antiga.
 - Perder a conexão Wayland encerra o processo (`_exit(1)`) em vez de deixá-lo girando.
-- Injeção para testes sem display, em `WB_SHOT_DIR`: arquivo `click` (`hwnd x y`, coordenadas da superfície), `type` (`hwnd texto`, com `{enter}`, `{ctrl+enter}`…) e `<pid>-windows.txt` com as janelas. Na barra de comando do Studio, `{ctrl+enter}` executa.
+- Injeção para testes sem display, em `WB_SHOT_DIR`: arquivo `click` (`hwnd x y`, coordenadas da superfície), `type` (`hwnd texto`, com `{enter}`, `{ctrl+enter}`…) e `<pid>-windows.txt` com as janelas, e `drop` (`hwnd x y` e depois um caminho Unix por linha: arrasta e solta esses arquivos ali). Na barra de comando do Studio, `{ctrl+enter}` executa.
 - O File > Exit termina o Studio em ~5 s (a causa estava no áudio e na saída do processo, [audio.md](audio.md) e [processes.md](processes.md)).
 - Menus sem dono (Qt: `WS_POPUP` sem owner) só viram popup `xdg` pendurado na janela ativa. No weston headless ninguém recebe foco, então o menu File saía como top-level e o compositor o punha em qualquer lugar. O clique de depuração (`WB_SHOT_DIR`/`click`) agora ativa o top-level antes, como faz um clique real, e o menu abre sob o botão.
 
@@ -334,3 +334,12 @@ O Chromium desenha os quadros no processo de GPU: recebe o HWND do browser por I
   ./build/winbridge build/tests/gui_demo.exe
   ```
   Digitar edita o texto, clicar desenha quadrados, Esc ou fechar sai, e um timer anima uma barra. No WSLg, `WAYLAND_DEBUG=1` mostra o `set_title`, o buffer 640x400 e cerca de 30 commits com damage por segundo.
+
+## Arrastar e soltar arquivos (de outros programas)
+
+- **Wayland:** uma oferta de `wl_data_device` com `text/uri-list` é aceita como cópia. A lista é lida no `enter`, porque os programas olham os dados já no `DragEnter` para decidir se aceitam. `motion`, `leave` e `drop` seguem para o host (`wb_gui_host.dnd`, interface v10), e o `drop` termina com `wl_data_offer_finish`.
+- **Host:** os `file://` viram caminhos do Windows (`C:` dentro do prefix, `Z:` fora, com `%XX` decodificado) num bloco `CF_HDROP` (`DROPFILES` + caminhos UTF-16), e `WB_WM_DND` vai para a thread do top-level sob o cursor, com a posição em pixels de tela.
+- **user32/ole32:** o `DispatchMessage` entrega `WB_WM_DND` ao `WbDndMessage` do ole32. O `RegisterDragDrop` guarda o alvo na propriedade `OleDropTargetInterface` da janela, como o Windows. O alvo da janela sob o cursor (subindo pelos pais) recebe `DragEnter`, `DragOver`, `DragLeave` e `Drop`, com um `IDataObject` que oferece `CF_HDROP`. Trocar de janela no meio do arrasto dá `DragLeave` numa e `DragEnter` na outra, e um alvo que respondeu `DROPEFFECT_NONE` recebe `DragLeave` em vez de `Drop`.
+- É o caminho do Qt (`QWindowsOleDropTarget`): no Studio, soltar um `.rbxm` no viewport insere o modelo, e um `.rbxl` abre o place.
+- **Não implementado:** arrastar de dentro do programa para fora (`DoDragDrop` cancela na hora).
+- **Teste:** `tests/dnd_basic.c` precisa de `WB_SHOT_DIR` e das variáveis `WBTEST_DROP_*` (ver o cabeçalho), por isso fica fora do `make test`.

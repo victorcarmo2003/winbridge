@@ -359,8 +359,40 @@ USER BOOL TranslateMessage(const MSG *msg)
     return posted != 0;
 }
 
+HMODULE GetModuleHandleW(LPCWSTR name);                 /* kernel32 */
+void   *GetProcAddress(HMODULE m, const char *name);
+HANDLE  GlobalAlloc(UINT, SIZE_T);
+LPVOID  GlobalLock(HANDLE);
+BOOL    GlobalUnlock(HANDLE);
+HANDLE  GlobalFree(HANDLE);
+
+/* a drag of files from another program (WB_WM_DND): ole32 calls the
+ * IDropTarget of the window under the cursor. On enter it gets the files
+ * as a CF_HDROP HGLOBAL, which it then owns. Without ole32 nobody
+ * registered a drop target, so there is nothing to do. */
+static void dnd_message(const MSG *msg)
+{
+    HMODULE ole = GetModuleHandleW(L"ole32.dll");
+    void (*fn)(HWND, WPARAM, LPARAM, HANDLE) = ole ? (void (*)(HWND, WPARAM, LPARAM, HANDLE))GetProcAddress(ole, "WbDndMessage") : NULL;
+    if (!fn) return;
+    HANDLE files = NULL;
+    if (msg->wParam == WB_DND_ENTER) {
+        ULONG size = 0;
+        NtUserWbClipboard(WB_CB_DND, NULL, 0, NULL, 0, &size);
+        if (size && (files = GlobalAlloc(0x0002 /* GMEM_MOVEABLE */, size))) {
+            void *p = GlobalLock(files);
+            NTSTATUS st = p ? NtUserWbClipboard(WB_CB_DND, NULL, 0, p, size, &size) : STATUS_NO_MEMORY;
+            GlobalUnlock(files);
+            if (!NT_SUCCESS(st)) { GlobalFree(files); files = NULL; }
+        }
+        if (!files) return;
+    }
+    fn(msg->hwnd, msg->wParam, msg->lParam, files);
+}
+
 static LRESULT dispatch(const MSG *msg, WPARAM wp)
 {
+    if (msg->message == WB_WM_DND) { dnd_message(msg); return 0; }
     if ((msg->message == WM_TIMER || msg->message == WM_SYSTIMER) && msg->lParam) {
         ((TIMERPROC)(uintptr_t)msg->lParam)(msg->hwnd, msg->message, msg->wParam, GetTickCount());
         return 0;

@@ -352,6 +352,8 @@ queue *get_queue(uint32_t tid, int create);
 int push_entry(queue *q, const entry *e);
 int post_to(queue *q, uint64_t hwnd, uint32_t msg, uint64_t wp, uint64_t lp);
 int post_win(wwin *w, uint32_t msg, uint64_t wp, uint64_t lp);
+void dnd_set_files(const char *uris);   /* win_state.c, win_lock held: the drag's text/uri-list, NULL = none */
+int  dnd_has_files(void);
 void send_notify(wwin *w, uint32_t msg, uint64_t wp, uint64_t lp);
 int surface_resize(wwin *w, int cw, int ch);
 

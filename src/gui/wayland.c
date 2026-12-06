@@ -685,12 +685,15 @@ static struct wl_data_source *own_source;   /* our selection, while we hold it *
 static char *own_text;
 static size_t own_len;
 
+static int new_offer_uris;                  /* it offers text/uri-list (files: drag and drop) */
+
 static void offer_mime(void *d, struct wl_data_offer *o, const char *mime)
 {
     (void)d;
     if (o == new_offer && (!strcmp(mime, "text/plain;charset=utf-8") || !strcmp(mime, "UTF8_STRING") ||
                            !strcmp(mime, "text/plain")))
         new_offer_text = 1;
+    if (o == new_offer && !strcmp(mime, "text/uri-list")) new_offer_uris = 1;
 }
 static void offer_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
 static void offer_action(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
@@ -701,18 +704,97 @@ static void dd_offer(void *d, struct wl_data_device *dd, struct wl_data_offer *o
     (void)d; (void)dd;
     new_offer = o;
     new_offer_text = 0;
+    new_offer_uris = 0;
     wl_data_offer_add_listener(o, &offer_listener, NULL);
 }
+
+/* ---------------- drag and drop (files in) ----------------
+ * A drag that offers text/uri-list is accepted as a copy. Its list is read
+ * on enter (programs look at the data in DragEnter to decide), the host
+ * turns it into CF_HDROP and posts WB_WM_DND to the window. */
+
+static struct wl_data_offer *dnd_offer;     /* the drag over one of our surfaces */
+static uint32_t dnd_win;                    /* its window cookie */
+static int dnd_x, dnd_y;                    /* last position, surface pixels */
+
+static char *offer_read(struct wl_data_offer *o, const char *mime)
+{
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) < 0) return NULL;
+    wl_data_offer_receive(o, mime, p[1]);
+    close(p[1]);
+    wl_display_flush(display);
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    while (buf) {
+        struct pollfd pf = { p[0], POLLIN, 0 };
+        if (poll(&pf, 1, 2000) <= 0) break;            /* the source never answered: what came */
+        if (len + 1024 > cap) { char *n = realloc(buf, cap *= 2); if (!n) { free(buf); buf = NULL; break; } buf = n; }
+        ssize_t r = read(p[0], buf + len, cap - len - 1);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        len += (size_t)r;
+        if (len > (16u << 20)) break;
+    }
+    close(p[0]);
+    if (buf) buf[len] = 0;
+    return buf;
+}
+
+static void dnd_end(void)
+{
+    if (dnd_offer) wl_data_offer_destroy(dnd_offer);
+    dnd_offer = NULL;
+    dnd_win = 0;
+}
+
 static void dd_enter(void *d, struct wl_data_device *dd, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y,
                      struct wl_data_offer *o)
 {
-    (void)d; (void)dd; (void)serial; (void)s; (void)x; (void)y;
-    if (o && o != sel_offer) wl_data_offer_destroy(o);   /* drag and drop: not yet */
+    (void)d; (void)dd;
+    int uris = o && o == new_offer && new_offer_uris;
     if (o == new_offer) new_offer = NULL;
+    dnd_end();
+    surf *sf = s ? wl_surface_get_user_data(s) : NULL;
+    if (!o || !uris || !sf || !host->dnd) {
+        if (o) { wl_data_offer_accept(o, serial, NULL); if (o != sel_offer) wl_data_offer_destroy(o); }
+        return;
+    }
+    wl_data_offer_accept(o, serial, "text/uri-list");
+    wl_data_offer_set_actions(o, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+    dnd_offer = o;
+    dnd_win = sf->win;
+    dnd_x = fixed_px(sf, x);
+    dnd_y = fixed_px(sf, y);
+    char *list = offer_read(o, "text/uri-list");
+    host->dnd(dnd_win, WB_DND_ENTER, dnd_x, dnd_y, list ? list : "");
+    free(list);
 }
-static void dd_leave(void *d, struct wl_data_device *dd) { (void)d; (void)dd; }
-static void dd_motion(void *d, struct wl_data_device *dd, uint32_t t, wl_fixed_t x, wl_fixed_t y) { (void)d; (void)dd; (void)t; (void)x; (void)y; }
-static void dd_drop(void *d, struct wl_data_device *dd) { (void)d; (void)dd; }
+static void dd_leave(void *d, struct wl_data_device *dd)
+{
+    (void)d; (void)dd;
+    if (dnd_offer) host->dnd(dnd_win, WB_DND_LEAVE, dnd_x, dnd_y, NULL);
+    dnd_end();
+}
+static void dd_motion(void *d, struct wl_data_device *dd, uint32_t t, wl_fixed_t x, wl_fixed_t y)
+{
+    (void)d; (void)dd; (void)t;
+    if (!dnd_offer) return;
+    pthread_mutex_lock(&lock);
+    surf *sf = NULL;
+    for (surf *z = surfaces; z; z = z->next) if (z->win == dnd_win) { sf = z; break; }
+    if (sf) { dnd_x = fixed_px(sf, x); dnd_y = fixed_px(sf, y); }
+    pthread_mutex_unlock(&lock);
+    host->dnd(dnd_win, WB_DND_OVER, dnd_x, dnd_y, NULL);
+}
+static void dd_drop(void *d, struct wl_data_device *dd)
+{
+    (void)d; (void)dd;
+    if (!dnd_offer) return;
+    host->dnd(dnd_win, WB_DND_DROP, dnd_x, dnd_y, NULL);
+    if (wl_data_offer_get_version(dnd_offer) >= 3) wl_data_offer_finish(dnd_offer);
+    dnd_end();
+}
 static void dd_selection(void *d, struct wl_data_device *dd, struct wl_data_offer *o)
 {
     (void)d; (void)dd;

@@ -297,6 +297,7 @@ NTSTATUS wb_NtUserWbSetLayered(HANDLE Window, ULONG Flags, ULONG Key, ULONG Alph
 
 int wb_debug_click(uint32_t hwnd, int x, int y);   /* win_input.c */
 int wb_debug_type(uint32_t hwnd, const char *s);
+int wb_debug_drop(uint32_t hwnd, int x, int y, const char *paths);
 
 static void shot_dump(const char *dir)
 {
@@ -367,6 +368,18 @@ static void *shot_thread(void *arg)
                 if (tl && sp[tl] == '\n') sp[tl] = 0;  /* the file's own final newline */
                 if (wb_debug_type((uint32_t)strtoull(text, NULL, 16), sp + 1)) unlink(clk);
             }
+        }
+        snprintf(clk, sizeof clk, "%s/drop", dir);
+        cf = fopen(clk, "r");
+        if (cf) {                                     /* "hwnd x y" then a path per line: files dropped there */
+            static char list[16384];
+            unsigned long long h;
+            int x, y, n = fscanf(cf, "%llx %d %d\n", &h, &x, &y);
+            size_t got = n == 3 ? fread(list, 1, sizeof list - 1, cf) : 0;
+            fclose(cf);
+            list[got] = 0;
+            while (got && list[got - 1] == '\n') list[--got] = 0;
+            if (n == 3 && got && wb_debug_drop((uint32_t)h, x, y, list)) unlink(clk);
         }
         if (stat(trig, &st) == 0 && (st.st_mtim.tv_sec != last.tv_sec || st.st_mtim.tv_nsec != last.tv_nsec)) {
             last = st.st_mtim;

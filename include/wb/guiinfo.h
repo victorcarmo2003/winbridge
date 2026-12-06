@@ -134,6 +134,16 @@ typedef struct {
 #define WB_CB_SEQ      8        /* *Out = sequence number */
 #define WB_CB_OWNER    9        /* *Out = owner HWND */
 #define WB_CB_OPENER   10       /* *Out = HWND that has it open */
+#define WB_CB_DND      11       /* the files of the drag in progress as CF_HDROP (DROPFILES + paths); like WB_CB_GET */
+
+/* drag and drop of files from other programs: the host posts this to the
+ * top-level under the pointer; user32's DispatchMessage hands it to ole32,
+ * which calls the IDropTarget RegisterDragDrop recorded */
+#define WB_WM_DND      0x03F0   /* wParam: WB_DND_*; lParam: screen x | y << 16 */
+#define WB_DND_ENTER   1
+#define WB_DND_OVER    2
+#define WB_DND_LEAVE   3
+#define WB_DND_DROP    4
 
 /* NtUserWbSetLayered flags */
 #define WB_LAYERED_ON    0x100  /* WS_EX_LAYERED set */

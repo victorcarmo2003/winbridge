@@ -304,6 +304,69 @@ static void cb_fetch_foreign(void)
     cb.n = 1;
 }
 
+/* ---------------- drag and drop of files (win_lock) ----------------
+ * The files of the drag in progress, as CF_HDROP: DROPFILES, then the
+ * paths (UTF-16, each NUL-terminated, one more NUL at the end). */
+
+static uint8_t *dnd_blob;
+static size_t dnd_len;
+
+static int hexval(int c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
+
+void dnd_set_files(const char *uris)
+{
+    free(dnd_blob);
+    dnd_blob = NULL;
+    dnd_len = 0;
+    if (!uris) return;
+    size_t cap = 20 + 2, len = 20;
+    uint8_t *b = calloc(1, cap);
+    if (!b) return;
+    const char *p = uris;
+    while (*p) {
+        const char *e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        while (n && (p[n - 1] == '\r' || p[n - 1] == ' ')) n--;
+        /* file:///path or file://localhost/path; comments start with # */
+        const char *u = p;
+        size_t un = n;
+        if (un > 7 && !strncmp(u, "file://", 7)) {
+            u += 7; un -= 7;
+            if (un >= 9 && !strncmp(u, "localhost", 9)) { u += 9; un -= 9; }
+        } else un = 0;
+        char path[PATH_MAX], dos[PATH_MAX + 8];
+        size_t o = 0;
+        for (size_t i = 0; i < un && o + 1 < sizeof path; i++) {
+            int h, l;
+            if (u[i] == '%' && i + 2 < un && (h = hexval(u[i + 1])) >= 0 && (l = hexval(u[i + 2])) >= 0) { path[o++] = (char)(h << 4 | l); i += 2; }
+            else path[o++] = u[i];
+        }
+        path[o] = 0;
+        if (o && path[0] == '/' && wb_unix_to_dos_path(path, dos, sizeof dos) == 0) {
+            WCHAR w[PATH_MAX + 8];
+            int wn = wb_utf8_to_utf16(dos, w, PATH_MAX + 8);
+            if (wn > 0) {
+                size_t need = len + (size_t)(wn + 1) * 2 + 2;
+                if (need > cap) { uint8_t *nb = realloc(b, cap = need * 2); if (!nb) { free(b); return; } b = nb; }
+                memcpy(b + len, w, (size_t)(wn + 1) * 2);
+                len += (size_t)(wn + 1) * 2;
+            }
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+    if (len == 20) { free(b); return; }                 /* no local files: nothing to drop */
+    b[len] = b[len + 1] = 0;                            /* the list's final NUL */
+    len += 2;
+    memset(b, 0, 20);
+    b[0] = 20;                                          /* DROPFILES.pFiles */
+    b[16] = 1;                                          /* DROPFILES.fWide */
+    dnd_blob = b;
+    dnd_len = len;
+}
+
+int dnd_has_files(void) { return dnd_blob != NULL; }
+
 NTSTATUS wb_NtUserWbClipboard(ULONG Op, HANDLE Window, ULONG Format, PVOID Data, ULONG Size, PULONG Out)
 {
     uint32_t hwnd = (uint32_t)(uintptr_t)Window, tid = cur_tid();
@@ -384,6 +447,12 @@ NTSTATUS wb_NtUserWbClipboard(ULONG Op, HANDLE Window, ULONG Format, PVOID Data,
         memcpy(Data, it->data, it->size);
         break;
     }
+    case WB_CB_DND:
+        if (!dnd_blob) { st = STATUS_OBJECT_NAME_NOT_FOUND; break; }
+        out = (ULONG)dnd_len;
+        if (!Data || Size < dnd_len) { st = STATUS_BUFFER_TOO_SMALL; break; }
+        memcpy(Data, dnd_blob, dnd_len);
+        break;
     case WB_CB_HAS:
         if (cb.foreign && (Format == 13 || Format == 1 || Format == 7)) cb_fetch_foreign();
         out = cb_find(Format) != NULL;

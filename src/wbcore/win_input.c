@@ -368,8 +368,24 @@ static void h_mods(uint32_t hwnd, uint32_t mods)
     pthread_mutex_unlock(&win_lock);
 }
 
+/* a drag of files over a top-level: its window thread gets WB_WM_DND
+ * (user32 hands it to ole32's IDropTarget), with the cursor in screen pixels */
+static void h_dnd(uint32_t hwnd, int kind, int x, int y, const char *uris)
+{
+    pthread_mutex_lock(&win_lock);
+    wwin *top = get_win(hwnd);
+    if (kind == WB_DND_ENTER) dnd_set_files(uris);
+    if (top && dnd_has_files()) {
+        int sx = top->wr.left + x, sy = top->wr.top + y;
+        cursor_pos = (wb_point){ sx, sy };
+        post_win(top, WB_WM_DND, (uint64_t)kind, (uint64_t)(uint16_t)(int16_t)sx | (uint64_t)(uint16_t)(int16_t)sy << 16);
+    }
+    pthread_mutex_unlock(&win_lock);
+}
+
 const wb_gui_host host_callbacks = {
     h_configure, h_close, h_pointer, h_key, h_focus, h_popup_configure, h_popup_done, h_selection_lost, h_scale, h_mods,
+    h_dnd,
 };
 
 NTSTATUS wb_NtUserWbSetCursor(PVOID Cursor)
@@ -485,6 +501,35 @@ int wb_debug_click(uint32_t hwnd, int x, int y)
     h_pointer(hwnd, WB_PTR_BUTTON, x, y, WB_BTN_LEFT, 1, 0, 0);
     usleep(150000);          /* Qt reads GetAsyncKeyState while handling the press */
     h_pointer(hwnd, WB_PTR_BUTTON, x, y, WB_BTN_LEFT, 0, 0, 0);
+    return 1;
+}
+
+/* debugging (WB_SHOT_DIR/drop, win_surface.c): drags files onto a
+ * top-level and drops them at x, y (surface pixels); paths are Unix paths,
+ * one per line */
+int wb_debug_drop(uint32_t hwnd, int x, int y, const char *paths)
+{
+    pthread_mutex_lock(&win_lock);
+    int ours = get_win(hwnd) != NULL;
+    pthread_mutex_unlock(&win_lock);
+    if (!ours) return 0;
+    size_t cap = strlen(paths) * 3 + 64, o = 0;
+    char *uris = malloc(cap);
+    if (!uris) return 0;
+    for (const char *p = paths; *p; p++) {
+        if (p == paths || p[-1] == '\n') { memcpy(uris + o, "file://", 7); o += 7; }
+        unsigned char c = (unsigned char)*p;
+        if (c == '\n') { uris[o++] = '\r'; uris[o++] = '\n'; }
+        else if (c == ' ' || c == '%' || c >= 0x80) o += (size_t)snprintf(uris + o, cap - o, "%%%02X", c);
+        else uris[o++] = (char)c;
+    }
+    uris[o] = 0;
+    h_dnd(hwnd, WB_DND_ENTER, x - 40, y - 40, uris);
+    free(uris);
+    usleep(100000);
+    h_dnd(hwnd, WB_DND_OVER, x, y, NULL);
+    usleep(100000);
+    h_dnd(hwnd, WB_DND_DROP, x, y, NULL);
     return 1;
 }
 

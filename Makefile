@@ -646,3 +646,7 @@ bench: all $(BUILD)/bench/wbbench.exe
 $(BUILD)/tests/dwrite_basic.exe: tests/dwrite_basic.c $(LIB)/libdwrite.a $(LIB)/libkernel32.a
 	@mkdir -p $(dir $@)
 	$(MINGW) $(TEST_CFLAGS) -Wl,-e,start -o $@ $< $(LIB)/libdwrite.a $(LIB)/libkernel32.a
+
+$(BUILD)/tests/dnd_basic.exe: tests/dnd_basic.c $(LIB)/libole32.a $(LIB)/libuser32.a $(LIB)/libkernel32.a
+	@mkdir -p $(dir $@)
+	$(MINGW) $(TEST_CFLAGS) -Wl,-e,start -o $@ $< $(LIB)/libole32.a $(LIB)/libuser32.a $(LIB)/libkernel32.a
