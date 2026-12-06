@@ -162,6 +162,10 @@ void wb_event_set_obj(wb_object *ev);                            /* NtSetEvent o
 
 struct wb_apc { struct wb_apc *next; void *routine, *a1, *a2, *a3; };
 void wb_apc_queue_locked(wb_object *thread, void *routine, void *a1, void *a2, void *a3); /* wb_disp_lock held */
+#ifndef IS_ERROR
+#define IS_ERROR(st) (((uint32_t)(st) >> 30) == 3)
+#endif
+void wb_io_apc(wb_object *thread, void *routine, void *ctx, IO_STATUS_BLOCK *iosb);  /* takes wb_disp_lock */
 int  wb_apc_pending_locked(void);       /* the current thread has user APCs queued */
 void wb_timer_destroy(wb_object *t);
 wb_object *wb_thread_find(uint32_t tid);
@@ -222,7 +226,7 @@ void     wb_file_destroy(wb_object *o);     /* close fd, delete-on-close, free e
 int      wb_pipe_is_path(const OBJECT_ATTRIBUTES *oa);
 NTSTATUS wb_pipe_open(PHANDLE out, const OBJECT_ATTRIBUTES *oa, PIO_STATUS_BLOCK iosb);
 NTSTATUS wb_pipe_io(wb_object *o, void *buf, size_t len, int is_write, size_t *done);
-NTSTATUS wb_pipe_io_async(wb_object *o, wb_object *event, PVOID apc_ctx, IO_STATUS_BLOCK *iosb,
+NTSTATUS wb_pipe_io_async(wb_object *o, wb_object *event, PVOID apc, PVOID apc_ctx, IO_STATUS_BLOCK *iosb,
                           void *buf, size_t len, int is_write);   /* may return STATUS_PENDING */
 NTSTATUS wb_pipe_cancel(wb_object *o, PIO_STATUS_BLOCK which);    /* which NULL: all of the file */
 int      wb_pipe_pending(wb_object *o);

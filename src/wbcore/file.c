@@ -321,27 +321,30 @@ static NTSTATUS file_io(HANDLE h, HANDLE event, PVOID apc, PVOID apc_ctx, PIO_ST
                         PVOID buf, ULONG len, PLARGE_INTEGER off, int is_write)
 {
     if (!iosb) return STATUS_ACCESS_VIOLATION;
-    if (apc) return STATUS_NOT_IMPLEMENTED;          /* APC completion routines: no user APCs yet */
+    if (apc && !wb_cur_thread) return STATUS_NOT_IMPLEMENTED;   /* completion routine: needs a Windows thread */
 
     NTSTATUS st;
     wb_object *o = wb_handle_ref(h, WB_OBJ_FILE, &st);
     if (!o) return st;
     if (o->u.file.is_dir) { wb_obj_release(o); return STATUS_INVALID_DEVICE_REQUEST; }
-    if (o->u.file.sock)                               /* socket: sock.c, may pend; takes the reference */
+    if (o->u.file.sock) {                             /* socket: sock.c, may pend; takes the reference */
+        if (apc) { wb_obj_release(o); return STATUS_NOT_IMPLEMENTED; }
         return wb_sock_io(o, event, apc_ctx, iosb, buf, len, is_write);
+    }
     wb_object *ev;
     st = io_event(event, &ev);
     if (!NT_SUCCESS(st)) { wb_obj_release(o); return st; }
     if (o->u.file.npipe) {                            /* named pipe: pipe.c */
         if (!o->u.file.sync_io) {                     /* overlapped handle: may pend */
-            st = wb_pipe_io_async(o, ev, apc_ctx, iosb, buf, len, is_write);
+            st = wb_pipe_io_async(o, ev, apc, apc_ctx, iosb, buf, len, is_write);
             if (ev) wb_obj_release(ev);
             wb_obj_release(o);
             return st;
         }
         size_t got = 0;
         st = wb_pipe_io(o, buf, len, is_write, &got);
-        wb_io_complete(o, iosb, ev, apc_ctx, st, got, 1);
+        wb_io_complete(o, iosb, ev, apc ? NULL : apc_ctx, st, got, 1);
+        if (apc && !IS_ERROR(st)) wb_io_apc(wb_cur_thread, apc, apc_ctx, iosb);
         if (ev) wb_obj_release(ev);
         wb_obj_release(o);
         return st;
@@ -386,7 +389,8 @@ static NTSTATUS file_io(HANDLE h, HANDLE event, PVOID apc, PVOID apc_ctx, PIO_ST
     /* explicit offsets also move the file pointer on Windows (synchronous files) */
     if (pos && done && NT_SUCCESS(st)) lseek(fd, offset + (off_t)done, SEEK_SET);
 
-    wb_io_complete(o, iosb, ev, apc_ctx, st, done, 1);   /* event, completion port */
+    wb_io_complete(o, iosb, ev, apc ? NULL : apc_ctx, st, done, 1);   /* event, completion port */
+    if (apc && !IS_ERROR(st)) wb_io_apc(wb_cur_thread, apc, apc_ctx, iosb);   /* or completion routine */
     if (ev) wb_obj_release(ev);
     wb_obj_release(o);
     return st;

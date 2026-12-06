@@ -41,6 +41,32 @@ BOOL k32_overlapped_io(HANDLE h, void *buf, DWORD len, LPDWORD done, void *ovp, 
     return NT_SUCCESS(st) ? TRUE : k32_fail(st);
 }
 
+/* ReadFileEx/WriteFileEx: the host queues k32_rw_apc to this thread when
+ * the I/O ends (even at once), and the next alertable wait runs it */
+typedef void (*k32_io_routine)(DWORD err, DWORD bytes, OVERLAPPED *ov);
+
+static void k32_rw_apc(void *routine, IO_STATUS_BLOCK *iosb, ULONG reserved)
+{
+    (void)reserved;
+    ((k32_io_routine)routine)(RtlNtStatusToDosError(iosb->u.Status), (DWORD)iosb->Information, (OVERLAPPED *)iosb);
+}
+
+BOOL k32_io_ex(HANDLE h, void *buf, DWORD len, void *ovp, void *routine, int is_write)
+{
+    OVERLAPPED *ov = ovp;
+    if (!ov || !routine) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    LARGE_INTEGER off;
+    off.QuadPart = (int64_t)(((uint64_t)ov->OffsetHigh << 32) | ov->Offset);
+    ov->Internal = (ULONG_PTR)STATUS_PENDING;
+    ov->InternalHigh = 0;
+    PIO_STATUS_BLOCK iosb = (PIO_STATUS_BLOCK)ov;
+    NTSTATUS st = is_write
+        ? NtWriteFile(h, NULL, (PVOID)k32_rw_apc, routine, iosb, buf, len, &off, NULL)
+        : NtReadFile(h, NULL, (PVOID)k32_rw_apc, routine, iosb, buf, len, &off, NULL);
+    if (st == STATUS_PENDING || st == STATUS_SUCCESS) { SetLastError(ERROR_SUCCESS); return TRUE; }
+    return k32_fail(st);
+}
+
 /* ConnectNamedPipe & co with an OVERLAPPED (pipe.c) */
 NTSTATUS k32_overlapped_fsctl(HANDLE h, ULONG code, void *ovp)
 {

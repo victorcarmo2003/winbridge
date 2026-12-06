@@ -307,7 +307,8 @@ NTSTATUS wb_pipe_io(wb_object *o, void *buf, size_t len, int is_write, size_t *d
  * STATUS_PENDING and joins the list below. One reactor thread per process
  * watches a dup of the socket for each pending operation (EPOLLONESHOT),
  * finishes it without blocking and completes it like Windows does: IO
- * status block, event, completion port. Chromium's Mojo channels issue
+ * status block, event, completion port, or the caller's completion routine
+ * as a user APC (ReadFileEx: Qt 5's QLocalSocket). Chromium's Mojo channels issue
  * one pending read per pipe on one I/O thread, so a read that blocked
  * there stalled every other channel of the process. */
 
@@ -317,7 +318,8 @@ NTSTATUS wb_pipe_io(wb_object *o, void *buf, size_t len, int is_write, size_t *d
 typedef struct pipe_op {
     struct pipe_op  *next;
     wb_object       *file, *event;
-    PVOID            apc_ctx;
+    PVOID            apc, apc_ctx;      /* apc: completion routine, queued to thread */
+    wb_object       *thread;
     IO_STATUS_BLOCK *iosb;
     char            *buf;
     size_t           len, done;
@@ -334,7 +336,9 @@ static pthread_once_t op_once = PTHREAD_ONCE_INIT;
 static void finish(pipe_op *op, NTSTATUS st)
 {
     if (op->fd >= 0) { epoll_ctl(op_epfd, EPOLL_CTL_DEL, op->fd, NULL); close(op->fd); }
-    wb_io_complete(op->file, op->iosb, op->event, op->apc_ctx, st, op->done, 0);
+    wb_io_complete(op->file, op->iosb, op->event, op->apc ? NULL : op->apc_ctx, st, op->done, 0);
+    if (op->apc) wb_io_apc(op->thread, op->apc, op->apc_ctx, op->iosb);
+    if (op->thread) wb_obj_release(op->thread);
     if (op->event) wb_obj_release(op->event);
     wb_obj_release(op->file);
     free(op);
@@ -399,7 +403,7 @@ static void op_start(void)
     pthread_attr_destroy(&a);
 }
 
-NTSTATUS wb_pipe_io_async(wb_object *o, wb_object *event, PVOID apc_ctx, IO_STATUS_BLOCK *iosb,
+NTSTATUS wb_pipe_io_async(wb_object *o, wb_object *event, PVOID apc, PVOID apc_ctx, IO_STATUS_BLOCK *iosb,
                           void *buf, size_t len, int is_write)
 {
     size_t done = 0;
@@ -410,7 +414,8 @@ NTSTATUS wb_pipe_io_async(wb_object *o, wb_object *event, PVOID apc_ctx, IO_STAT
     NTSTATUS st = behind ? STATUS_PENDING : pipe_io(o, buf, len, is_write, &done, 1);
     if (st != STATUS_PENDING) {
         pthread_mutex_unlock(&op_lock);
-        wb_io_complete(o, iosb, event, apc_ctx, st, done, 1);
+        wb_io_complete(o, iosb, event, apc ? NULL : apc_ctx, st, done, 1);
+        if (apc && !IS_ERROR(st)) wb_io_apc(wb_cur_thread, apc, apc_ctx, iosb);   /* queued even when done now */
         return st;
     }
     pthread_once(&op_once, op_start);
@@ -424,7 +429,9 @@ NTSTATUS wb_pipe_io_async(wb_object *o, wb_object *event, PVOID apc_ctx, IO_STAT
     if (event) wb_obj_ref(event);
     op->file = o;
     op->event = event;
+    op->apc = apc;
     op->apc_ctx = apc_ctx;
+    if (apc) { op->thread = wb_cur_thread; wb_obj_ref(op->thread); }
     op->iosb = iosb;
     op->buf = buf;
     op->len = len;

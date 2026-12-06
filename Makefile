@@ -61,7 +61,7 @@ GUI_SO    := $(LIB)/winbridge-gui.so
 TEST_EXES := $(BUILD)/tests/hello.exe $(BUILD)/tests/nt_basic.exe $(BUILD)/tests/ldr_basic.exe \
              $(BUILD)/tests/seh_basic.exe $(BUILD)/tests/crt_hello.exe $(BUILD)/tests/cxx_eh.exe \
              $(BUILD)/tests/fs_basic.exe $(BUILD)/tests/crt_files.exe $(BUILD)/tests/reg_basic.exe \
-             $(BUILD)/tests/proc_basic.exe $(BUILD)/tests/ipc_basic.exe $(BUILD)/tests/pipe_basic.exe \
+             $(BUILD)/tests/proc_basic.exe $(BUILD)/tests/ipc_basic.exe $(BUILD)/tests/pipe_basic.exe $(BUILD)/tests/pipe_apc.exe \
              $(BUILD)/tests/gui_basic.exe $(BUILD)/tests/gui_qtlike.exe $(BUILD)/tests/dpi_basic.exe \
              $(BUILD)/tests/gl_basic.exe $(BUILD)/tests/gl_resize.exe \
              $(BUILD)/tests/vk_basic.exe $(BUILD)/tests/d3d11_basic.exe $(BUILD)/tests/net_basic.exe \
@@ -478,7 +478,7 @@ $(BUILD)/tests/thread_ext.exe $(BUILD)/tests/tp_timer.exe: $(BUILD)/tests/%.exe:
 	@mkdir -p $(dir $@)
 	$(MINGW) $(TEST_CFLAGS) -Wl,-e,start -o $@ $< $(LIB)/libkernel32.a
 
-$(BUILD)/tests/inherit.exe $(BUILD)/tests/exit_threads.exe $(BUILD)/tests/job_basic.exe $(BUILD)/tests/open_other.exe: $(BUILD)/tests/%.exe: tests/%.c $(LIB)/libkernel32.a
+$(BUILD)/tests/inherit.exe $(BUILD)/tests/exit_threads.exe $(BUILD)/tests/job_basic.exe $(BUILD)/tests/open_other.exe $(BUILD)/tests/pipe_apc.exe: $(BUILD)/tests/%.exe: tests/%.c $(LIB)/libkernel32.a
 	@mkdir -p $(dir $@)
 	$(MINGW) $(TEST_CFLAGS) -Wl,-e,start -o $@ $< $(LIB)/libkernel32.a
 

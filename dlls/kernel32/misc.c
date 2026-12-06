@@ -112,20 +112,16 @@ K32 BOOL ReadConsoleInputW(HANDLE h, LPVOID records, DWORD len, LPDWORD read)
     return FALSE;
 }
 
-/* ---- asynchronous I/O with completion routines: needs user APCs ---- */
+/* ---- asynchronous I/O with completion routines (user APCs, iocp.c) ---- */
 
 K32 BOOL ReadFileEx(HANDLE h, LPVOID buf, DWORD len, LPVOID overlapped, LPVOID completion)
 {
-    (void)h; (void)buf; (void)len; (void)overlapped; (void)completion;
-    SetLastError(ERROR_NOT_SUPPORTED);
-    return FALSE;
+    return k32_io_ex(h, buf, len, overlapped, completion, 0);
 }
 
 K32 BOOL WriteFileEx(HANDLE h, LPCVOID buf, DWORD len, LPVOID overlapped, LPVOID completion)
 {
-    (void)h; (void)buf; (void)len; (void)overlapped; (void)completion;
-    SetLastError(ERROR_NOT_SUPPORTED);
-    return FALSE;
+    return k32_io_ex(h, (void *)buf, len, overlapped, completion, 1);
 }
 
 /* ---- byte range locks: no host support yet, so every lock is granted ---- */

@@ -65,6 +65,7 @@ DWORD   GetEnvironmentVariableW(LPCWSTR name, LPWSTR buf, DWORD size);
 HMODULE GetModuleHandleW(LPCWSTR name);
 BOOL    WriteFile(HANDLE h, LPCVOID buf, DWORD len, LPDWORD written, LPVOID overlapped);
 BOOL    k32_overlapped_io(HANDLE h, void *buf, DWORD len, LPDWORD done, void *ov, int is_write);  /* iocp.c */
+BOOL k32_io_ex(HANDLE h, void *buf, DWORD len, void *ov, void *routine, int is_write);   /* ReadFileEx/WriteFileEx */
 NTSTATUS k32_overlapped_fsctl(HANDLE h, ULONG code, void *ov);   /* iocp.c */
 
 /* No CRT means no ___chkstk_ms: keep stack frames under 4 KiB. */

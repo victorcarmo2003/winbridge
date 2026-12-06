@@ -338,6 +338,16 @@ void wb_apc_queue_locked(wb_object *thread, void *routine, void *a1, void *a2, v
     wb_disp_wake_all();
 }
 
+/* the completion routine of an I/O (ReadFileEx, NtReadFile with an
+ * ApcRoutine) runs on the thread that issued it, at its next alertable wait */
+void wb_io_apc(wb_object *thread, void *routine, void *ctx, IO_STATUS_BLOCK *iosb)
+{
+    if (!thread || !routine) return;
+    pthread_mutex_lock(&wb_disp_lock);
+    if (!thread->u.thread.exited) wb_apc_queue_locked(thread, routine, ctx, iosb, NULL);
+    pthread_mutex_unlock(&wb_disp_lock);
+}
+
 int wb_apc_pending_locked(void)
 {
     return wb_cur_thread && wb_cur_thread->u.thread.apc_head != NULL;

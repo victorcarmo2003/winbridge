@@ -1,0 +1,18 @@
+PASS  CreateNamedPipe overlapped
+PASS  ConnectNamedPipe pends
+PASS  client CreateFile
+PASS  connect completes
+PASS  ReadFileEx pending returns TRUE
+PASS  no routine before an alertable wait
+PASS  client write
+PASS  SleepEx returns WAIT_IO_COMPLETION
+PASS  routine got 9 bytes
+PASS  data read
+PASS  ReadFileEx immediate, routine deferred
+PASS  alertable wait runs it
+PASS  WriteFileEx
+PASS  write routine
+PASS  client reads 4
+PASS  ReadFileEx before close
+PASS  broken pipe routine
+pipe_apc: all passed
