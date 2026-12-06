@@ -10,14 +10,18 @@ desde que ele foi aberto, com a imagem do place (ícone do jogo publicado) como 
 pequeno. Sai quando o processo PID (o Studio, passado pelo launcher) termina; sem PID,
 sai quando não há mais janelas do Studio.
 
-Configuração em ~/.config/winbridge/studio-presence.conf (linhas chave=valor):
+Configuração em ~/.config/winbridge/studio-presence.conf (linhas chave=valor, todas
+opcionais):
     client_id=<Application ID do app "Roblox Studio" no Discord Developer Portal>
     large_image=<chave do asset do ícone no app, padrão "studio"; ou uma URL https>
     enabled=yes | no
     privacy=on | off   (on: só "Roblox Studio" e o tempo, sem place nem ícone; off: tudo)
     private_places=<placeIds separados por vírgula, sempre mostrados como privacy on>
-Sem client_id (nem WB_DISCORD_CLIENT_ID no ambiente) não faz nada. O modo é relido a cada
-5 s, então `roblox-studio presence off` ou `privacy on` vale na hora, com o Studio aberto.
+Sem client_id (nem WB_DISCORD_CLIENT_ID no ambiente) usa o app "ROBLOX" do próprio Discord
+(363445589247131668), com o ícone dele: o Discord mostra "Jogando ROBLOX", e "Roblox Studio"
+vai na primeira linha, o place na segunda. O Studio não está na base de jogos do Discord,
+então nada o faz contar como jogo para as missões. O modo é relido a cada 5 s, então
+`roblox-studio presence off` ou `privacy on` vale na hora, com o Studio aberto.
 
 Lê o título da janela pelo hyprctl ("<place> - Roblox Studio") e o placeId do log do
 Studio. Só a biblioteca padrão do Python.
@@ -38,6 +42,7 @@ import urllib.request
 import uuid
 
 CLASSE = "robloxstudiobeta.exe"
+ROBLOX_APP = "363445589247131668"            # o app "ROBLOX" do Discord
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                     "winbridge", "studio-presence.conf")
 
@@ -55,6 +60,8 @@ def config():
         pass
     if os.environ.get("WB_DISCORD_CLIENT_ID"):
         c["client_id"] = os.environ["WB_DISCORD_CLIENT_ID"]
+    if not c.get("client_id"):
+        c["client_id"] = ROBLOX_APP
     return c
 
 
@@ -97,8 +104,10 @@ def status(c):
     print(f"presence: {'off' if c.get('enabled', 'yes') == 'no' else 'on'}")
     print(f"privacy:  {'on' if privacidade(c) else 'off'}")
     print(f"places escondidos: {', '.join(privados(c)) or '(nenhum)'}")
-    if not c.get("client_id"):
-        print(f"aviso: sem client_id em {CONF}; o Rich Presence não roda")
+    if c["client_id"] == ROBLOX_APP:
+        print(f"app do Discord: ROBLOX (sem client_id em {CONF})")
+    else:
+        print(f"app do Discord: {c['client_id']}")
 
 
 def comando(grupo, args):
@@ -239,6 +248,23 @@ def place_id(desde):
     return achado if achado and achado != "0" else None
 
 
+_icone_app = {}
+
+
+def icone_app(client_id):
+    """URL https do ícone de um app do Discord (None sem rede)"""
+    if client_id not in _icone_app:
+        try:
+            req = urllib.request.Request(f"https://discord.com/api/v9/applications/{client_id}/rpc",
+                                         headers={"User-Agent": "studio-presence"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                h = json.load(r).get("icon")
+        except (OSError, ValueError):
+            return None
+        _icone_app[client_id] = h and f"https://cdn.discordapp.com/app-icons/{client_id}/{h}.png?size=512"
+    return _icone_app[client_id]
+
+
 _icones = {}
 
 
@@ -272,10 +298,8 @@ def vivo(pid):
 
 def main():
     c = config()
-    if not c.get("client_id"):
-        return
     alvo = int(sys.argv[1]) if len(sys.argv) > 1 else 0
-    large = c.get("large_image", "studio")
+    seco = os.environ.get("WB_STUDIO_PRESENCE_DRY") == "1"
     d = Discord(c["client_id"])
     ultimo, desde, sem_janela = None, int(time.time()), 0
     while True:
@@ -290,6 +314,11 @@ def main():
             continue
         sem_janela = 0
         c = config()
+        if c["client_id"] != d.client_id:    # outro app: recomeça com ele
+            d.fechar()
+            d.client_id, ultimo = c["client_id"], None
+        roblox = c["client_id"] == ROBLOX_APP
+        large = c.get("large_image") or (icone_app(ROBLOX_APP) if roblox else None) or "studio"
         modo = "off" if c.get("enabled", "yes") == "no" else ("minimal" if privacidade(c) else "full")
         titulo, _ = j
         nome = nome_place(titulo)
@@ -309,14 +338,19 @@ def main():
             continue
         act = {"assets": {"large_image": large, "large_text": "Roblox Studio"},
                "timestamps": {"start": desde}}
+        if roblox:                           # o app se chama ROBLOX: o nome vai no texto
+            act["details"] = "Roblox Studio"
         if modo == "minimal":
             pass                             # só "Roblox Studio" e o tempo
         elif nome:
-            act["details"] = nome
+            act["state" if roblox else "details"] = nome
             icone = icone_place(pid_place) if pid_place else None
             if icone:
                 act["assets"]["small_image"] = icone
                 act["assets"]["small_text"] = nome
+        if seco:
+            print(json.dumps(act, ensure_ascii=False), flush=True)
+            return
         estado = {"nome": nome, "act": act}
         if estado != ultimo or not d.s:
             try:
