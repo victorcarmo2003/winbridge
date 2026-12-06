@@ -175,3 +175,4 @@
 144 impl  NtQuerySection(HANDLE SectionHandle, ULONG SectionInformationClass, PVOID SectionInformation, SIZE_T SectionInformationLength, PSIZE_T ResultLength)
 145 stub  NtSuspendProcess(HANDLE ProcessHandle)
 146 stub  NtResumeProcess(HANDLE ProcessHandle)
+147 impl  NtOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes, PVOID ClientId)

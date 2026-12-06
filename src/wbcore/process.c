@@ -411,6 +411,33 @@ wb_object *wb_process_from_pid(int pid)
     return p;
 }
 
+/* NtOpenProcess: a process by its id (the host pid, the same number
+ * GetCurrentProcessId and CreateProcess report). Another process becomes the
+ * same pidfd-watched object handles inherited from the creator use, so
+ * waiting on it and GetExitCodeProcess (STILL_ACTIVE while it runs) work.
+ * Roblox Studio needs this for the browser sign-in: the Studio started by the
+ * roblox-studio-auth: link opens the pid of the Studio that began the login
+ * and hands the code over only if that process is still there.
+ * A pid that does not exist is STATUS_INVALID_CID on Windows; OpenProcess
+ * turns both into ERROR_INVALID_PARAMETER. */
+NTSTATUS wb_NtOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes, PVOID ClientId)
+{
+    (void)DesiredAccess; (void)ObjectAttributes;
+    if (!ProcessHandle || !ClientId) return STATUS_INVALID_PARAMETER;
+    const CLIENT_ID *cid = ClientId;
+    uintptr_t id = (uintptr_t)cid->UniqueProcess;
+    if (id == 0 || id > INT_MAX) return STATUS_INVALID_PARAMETER;
+    int pid = (int)id;
+    if (pid != getpid() && kill(pid, 0) < 0 && errno == ESRCH) return STATUS_INVALID_PARAMETER;
+    wb_object *p = wb_process_from_pid(pid);
+    if (!p) return STATUS_NO_MEMORY;
+    HANDLE h;
+    NTSTATUS st = wb_handle_alloc(p, &h);          /* takes its own reference */
+    wb_obj_release(p);
+    if (NT_SUCCESS(st)) *ProcessHandle = h;
+    return st;
+}
+
 wb_object *wb_process_ref(HANDLE h, NTSTATUS *st)
 {
     if (h == NtCurrentProcess()) {

@@ -168,13 +168,20 @@ K32 BOOL HeapQueryInformation(HANDLE heap, int cls, PVOID info, SIZE_T len, PSIZ
  * Processes
  * ====================================================================== */
 
-/* only the current process can be opened: there is no process table to look others up in */
+/* the current process through DuplicateHandle (keeps access and inherit);
+ * any other pid through NtOpenProcess, which watches it with a pidfd */
 K32 HANDLE OpenProcess(DWORD access, BOOL inherit, DWORD pid)
 {
-    if (pid != GetCurrentProcessId()) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
     HANDLE h;
-    if (!DuplicateHandle(NtCurrentProcess(), NtCurrentProcess(), NtCurrentProcess(), &h, access, inherit, 0))
-        return NULL;
+    if (pid == GetCurrentProcessId()) {
+        if (!DuplicateHandle(NtCurrentProcess(), NtCurrentProcess(), NtCurrentProcess(), &h, access, inherit, 0))
+            return NULL;
+        return h;
+    }
+    CLIENT_ID cid = { (HANDLE)(ULONG_PTR)pid, NULL };
+    h = NULL;
+    NTSTATUS st = NtOpenProcess(&h, access, NULL, &cid);
+    if (!NT_SUCCESS(st)) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
     return h;
 }
 
