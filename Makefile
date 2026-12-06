@@ -478,7 +478,7 @@ $(BUILD)/tests/thread_ext.exe $(BUILD)/tests/tp_timer.exe: $(BUILD)/tests/%.exe:
 	@mkdir -p $(dir $@)
 	$(MINGW) $(TEST_CFLAGS) -Wl,-e,start -o $@ $< $(LIB)/libkernel32.a
 
-$(BUILD)/tests/inherit.exe $(BUILD)/tests/exit_threads.exe $(BUILD)/tests/job_basic.exe: $(BUILD)/tests/%.exe: tests/%.c $(LIB)/libkernel32.a
+$(BUILD)/tests/inherit.exe $(BUILD)/tests/exit_threads.exe $(BUILD)/tests/job_basic.exe $(BUILD)/tests/open_other.exe: $(BUILD)/tests/%.exe: tests/%.c $(LIB)/libkernel32.a
 	@mkdir -p $(dir $@)
 	$(MINGW) $(TEST_CFLAGS) -Wl,-e,start -o $@ $< $(LIB)/libkernel32.a
 

@@ -516,6 +516,31 @@ NTSTATUS wb_NtQueryInformationProcess(HANDLE ProcessHandle, ULONG ProcessInforma
         if (ReturnLength) *ReturnLength = sizeof t;
         return STATUS_SUCCESS;
     }
+    if (ProcessInformationClass == 43 /* ProcessImageFileNameWin32 */) {
+        /* another WinBridge process's exe as "Z:\..." (QueryFullProcessImageName,
+         * GetModuleFileNameEx); this process answers from its PEB in kernel32 */
+        NTSTATUS st;
+        wb_object *p = wb_process_ref(ProcessHandle, &st);
+        if (!p) return st;
+        int self = p->u.process.self, gone = p->u.process.exited, pid = p->u.process.pid;
+        wb_obj_release(p);
+        if (self) return STATUS_NOT_IMPLEMENTED;
+        if (gone) return STATUS_PROCESS_IS_TERMINATING;
+        WCHAR name[PATH_MAX];
+        size_t n = wb_other_process_image_w(pid, name, PATH_MAX - 1);
+        if (!n) return STATUS_ACCESS_DENIED;
+        ULONG need = (ULONG)(sizeof(UNICODE_STRING) + (n + 1) * 2);
+        if (ReturnLength) *ReturnLength = need;
+        if (ProcessInformationLength < need) return STATUS_INFO_LENGTH_MISMATCH;
+        UNICODE_STRING *u = ProcessInformation;
+        WCHAR *out = (WCHAR *)(u + 1);
+        memcpy(out, name, n * 2);
+        out[n] = 0;
+        u->Length = (USHORT)(n * 2);
+        u->MaximumLength = (USHORT)(n * 2 + 2);
+        u->Buffer = out;
+        return STATUS_SUCCESS;
+    }
     if (ProcessInformationClass != ProcessBasicInformation) return STATUS_NOT_IMPLEMENTED;
     if (ProcessInformationLength != sizeof(PROCESS_BASIC_INFORMATION)) return STATUS_INFO_LENGTH_MISMATCH;
     NTSTATUS st;

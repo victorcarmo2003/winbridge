@@ -1,8 +1,8 @@
 /* sysinfo.c - NtQuerySystemInformation classes beyond SystemBasicInformation
  * (phase 9a), all read from the host:
  *
- *   SystemProcessInformation (5)              this process and its threads;
- *                                             other processes are not visible
+ *   SystemProcessInformation (5)              this process and its threads,
+ *                                             then the other WinBridge processes
  *   SystemProcessorPerformanceInformation (8) per-CPU times from /proc/stat
  *   SystemLogicalProcessorInformation (73)    cores, caches, packages and the
  *                                             NUMA node from /sys/devices/system/cpu
@@ -16,6 +16,10 @@
 #include "teb.h"
 #include "wb/fileinfo.h"
 
+#include <ctype.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +27,106 @@
 #include <unistd.h>
 
 #define MAX_CPUS 64
+
+/* ---------------- other WinBridge processes ---------------- */
+
+/* WB_PREFIX of another process (from its environment), "" when unset */
+static void other_prefix(int pid, char *out, size_t cap)
+{
+    out[0] = 0;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/environ", pid);
+    FILE *f = fopen(path, "re");
+    if (!f) return;
+    char var[PATH_MAX + 16];
+    size_t k = 0;
+    int c;
+    while ((c = fgetc(f)) != EOF) {
+        if (c && k < sizeof var - 1) { var[k++] = (char)c; continue; }
+        var[k] = 0;
+        if (!strncmp(var, "WB_PREFIX=", 10)) { snprintf(out, cap, "%s", var + 10); break; }
+        k = 0;
+    }
+    fclose(f);
+}
+
+/* Another process counts as a Windows process of this prefix when it runs
+ * the winbridge binary (main.c re-runs it as a hard link or same-size,
+ * same-mtime copy named after the exe, so compare the files, not the names),
+ * its command line starts with the .exe (main.c drops winbridge's own path;
+ * the wbserver's starts with --server) and its WB_PREFIX is ours. Its image
+ * is that path resolved against its working directory, as "Z:\..." the way
+ * GetModuleFileNameW reports this process's own exe. Returns the length
+ * written to `win` (UTF-8, NUL-terminated) or 0. */
+int wb_other_process_image(int pid, char *win, size_t cap)
+{
+    if (pid <= 0 || pid == getpid()) return 0;
+    struct stat me, it;
+    char path[64];
+    if (stat("/proc/self/exe", &me) != 0) return 0;
+    snprintf(path, sizeof path, "/proc/%d/exe", pid);
+    if (stat(path, &it) != 0) return 0;
+    int same = (it.st_dev == me.st_dev && it.st_ino == me.st_ino) ||
+               (it.st_size == me.st_size && it.st_mtim.tv_sec == me.st_mtim.tv_sec &&
+                it.st_mtim.tv_nsec == me.st_mtim.tv_nsec);
+    if (!same) return 0;
+    snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+    FILE *f = fopen(path, "re");
+    if (!f) return 0;
+    char first[PATH_MAX];
+    size_t got = fread(first, 1, sizeof first - 1, f);
+    fclose(f);
+    first[got] = 0;                                 /* stops at the first NUL */
+    size_t len = strlen(first);
+    if (len < 5 || strcasecmp(first + len - 4, ".exe")) return 0;
+    const char *mine = getenv("WB_PREFIX");
+    char theirs[PATH_MAX];
+    other_prefix(pid, theirs, sizeof theirs);
+    if (strcmp(mine ? mine : "", theirs)) return 0;
+    char full[PATH_MAX + 64], real[PATH_MAX];
+    if (first[0] == '/') snprintf(full, sizeof full, "%s", first);
+    else snprintf(full, sizeof full, "/proc/%d/cwd/%s", pid, first);
+    const char *p = realpath(full, real) ? real : first;
+    if (p[0] != '/') return 0;
+    size_t need = 2 + strlen(p) + 1;
+    if (need > cap) return 0;
+    win[0] = 'Z'; win[1] = ':';
+    size_t k = 2;
+    for (; *p; p++) win[k++] = *p == '/' ? '\\' : *p;
+    win[k] = 0;
+    return (int)k;
+}
+
+/* UTF-8 -> UTF-16 (BMP and surrogate pairs); returns code units written */
+static size_t utf8_to_w(const char *s, WCHAR *out, size_t cap)
+{
+    size_t n = 0;
+    const unsigned char *u = (const unsigned char *)s;
+    while (*u && n < cap) {
+        uint32_t c = *u++;
+        int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+        if (more) c &= 0x3F >> more;
+        while (more-- && (*u & 0xC0) == 0x80) c = (c << 6) | (*u++ & 0x3F);
+        if (c >= 0x10000) {
+            if (n + 2 > cap) break;
+            c -= 0x10000;
+            out[n++] = (WCHAR)(0xD800 + (c >> 10));
+            out[n++] = (WCHAR)(0xDC00 + (c & 0x3FF));
+        } else {
+            out[n++] = (WCHAR)c;
+        }
+    }
+    return n;
+}
+
+/* the image of another WinBridge process as UTF-16, for
+ * NtQueryInformationProcess(ProcessImageFileNameWin32) */
+size_t wb_other_process_image_w(int pid, WCHAR *out, size_t cap)
+{
+    char win[PATH_MAX + 3];
+    if (!wb_other_process_image(pid, win, sizeof win)) return 0;
+    return utf8_to_w(win, out, cap);
+}
 #define TICKS_100NS(t) ((int64_t)(t) * (10000000 / sysconf(_SC_CLK_TCK)))
 
 static int read_line(const char *path, char *buf, size_t n)
@@ -241,14 +345,42 @@ static NTSTATUS process_info(PVOID buf, ULONG len, PULONG ret)
     for (USHORT i = 0; i < plen; i++) if (path[i] == '\\' || path[i] == '/') name = path + i + 1;
     USHORT nlen = path ? (USHORT)(plen - (name - path)) : 0;
 
-    ULONG need = sizeof(SPI) + (ULONG)c.n * sizeof(STI) + (nlen + 1) * 2;
+    ULONG self_size = (sizeof(SPI) + (ULONG)c.n * sizeof(STI) + (nlen + 1) * 2 + 7) & ~7u;
+
+    /* the other WinBridge processes (no threads listed): enough for
+     * Toolhelp32 snapshots, which Roblox Studio walks to find the Studio
+     * that began a browser sign-in */
+    enum { MAX_OTHERS = 64 };
+    struct { int pid; char name[PATH_MAX + 3]; } *others = calloc(MAX_OTHERS, sizeof *others);
+    int nothers = 0;
+    ULONG others_size = 0;
+    DIR *d = others ? opendir("/proc") : NULL;
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) && nothers < MAX_OTHERS) {
+            if (!isdigit((unsigned char)de->d_name[0])) continue;
+            int pid = atoi(de->d_name);
+            if (!wb_other_process_image(pid, others[nothers].name, sizeof others[nothers].name)) continue;
+            others[nothers].pid = pid;
+            const char *base = strrchr(others[nothers].name, '\\');
+            base = base ? base + 1 : others[nothers].name;
+            memmove(others[nothers].name, base, strlen(base) + 1);
+            WCHAR tmp[PATH_MAX];
+            size_t wn = utf8_to_w(others[nothers].name, tmp, PATH_MAX);
+            others_size += (sizeof(SPI) + (ULONG)(wn + 1) * 2 + 7) & ~7u;
+            nothers++;
+        }
+        closedir(d);
+    }
+
+    ULONG need = self_size + others_size;
     if (ret) *ret = need;
-    if (len < need) { free(threads); return STATUS_INFO_LENGTH_MISMATCH; }
-    if (!buf) { free(threads); return STATUS_ACCESS_VIOLATION; }
+    if (len < need) { free(threads); free(others); return STATUS_INFO_LENGTH_MISMATCH; }
+    if (!buf) { free(threads); free(others); return STATUS_ACCESS_VIOLATION; }
 
     SPI *p = buf;
     memset(p, 0, sizeof *p);
-    p->NextEntryOffset = 0;
+    p->NextEntryOffset = nothers ? self_size : 0;
     p->NumberOfThreads = (uint32_t)c.n;
     p->BasePriority = 8;
     p->UniqueProcessId = (HANDLE)(uintptr_t)getpid();
@@ -280,6 +412,38 @@ static NTSTATUS process_info(PVOID buf, ULONG len, PULONG ret)
     p->ImageName.MaximumLength = (USHORT)(nlen * 2 + 2);
     p->ImageName.Buffer = img;
     free(threads);
+
+    uint8_t *at = (uint8_t *)buf + self_size;
+    for (int i = 0; i < nothers; i++) {
+        SPI *o = (SPI *)at;
+        memset(o, 0, sizeof *o);
+        WCHAR *oimg = (WCHAR *)(o + 1);
+        size_t wn = utf8_to_w(others[i].name, oimg, PATH_MAX);
+        oimg[wn] = 0;
+        ULONG size = (sizeof(SPI) + (ULONG)(wn + 1) * 2 + 7) & ~7u;
+        o->NextEntryOffset = i + 1 < nothers ? size : 0;
+        o->BasePriority = 8;
+        o->UniqueProcessId = (HANDLE)(uintptr_t)others[i].pid;
+        o->SessionId = 1;
+        o->ImageName.Length = (USHORT)(wn * 2);
+        o->ImageName.MaximumLength = (USHORT)(wn * 2 + 2);
+        o->ImageName.Buffer = oimg;
+        char path[64], line[512];
+        snprintf(path, sizeof path, "/proc/%d/stat", others[i].pid);
+        int64_t t[4] = { 0 };
+        if (NT_SUCCESS(wb_stat_times(path, t))) {
+            o->CreateTime = t[0];
+            o->KernelTime = t[2];
+            o->UserTime = t[3];
+        }
+        if (read_line(path, line, sizeof line)) {
+            const char *r = strrchr(line, ')');
+            int ppid = 0;
+            if (r && sscanf(r + 1, " %*c %d", &ppid) == 1) o->InheritedFromUniqueProcessId = (HANDLE)(uintptr_t)ppid;
+        }
+        at += size;
+    }
+    free(others);
     return STATUS_SUCCESS;
 }
 

@@ -513,10 +513,32 @@ K32 BOOL K32GetProcessMemoryInfo(HANDLE process, PROCESS_MEMORY_COUNTERS_EX *pmc
 
 DWORD GetModuleFileNameW(HMODULE m, LPWSTR buf, DWORD size);
 
+/* the exe of another WinBridge process ("Z:\...") through
+ * NtQueryInformationProcess(ProcessImageFileNameWin32); 0 if not visible */
+DWORD k32_other_image(HANDLE process, WCHAR *out, DWORD cap)
+{
+    union { UNICODE_STRING u; uint8_t raw[sizeof(UNICODE_STRING) + 1040 * sizeof(WCHAR)]; } b;
+    ULONG got = 0;
+    NTSTATUS st = NtQueryInformationProcess(process, 43 /* ProcessImageFileNameWin32 */, &b, sizeof b, &got);
+    if (!NT_SUCCESS(st)) { SetLastError(st == STATUS_PROCESS_IS_TERMINATING ? ERROR_INVALID_HANDLE : ERROR_ACCESS_DENIED); return 0; }
+    DWORD n = b.u.Length / sizeof(WCHAR);
+    if (n + 1 > cap) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+    memcpy(out, b.u.Buffer, n * sizeof(WCHAR));
+    out[n] = 0;
+    return n;
+}
+
 K32 DWORD K32GetModuleFileNameExW(HANDLE process, HMODULE module, LPWSTR buf, DWORD size)
 {
-    if (!is_self(process)) { SetLastError(ERROR_ACCESS_DENIED); return 0; }
-    return GetModuleFileNameW(module, buf, size);
+    if (is_self(process)) return GetModuleFileNameW(module, buf, size);
+    if (module) { SetLastError(ERROR_ACCESS_DENIED); return 0; }   /* other modules of other processes: not visible */
+    WCHAR w[1040];
+    DWORD n = k32_other_image(process, w, 1040);
+    if (!n || !size) return 0;
+    if (n >= size) n = size - 1;                                  /* truncates like the real one */
+    memcpy(buf, w, n * sizeof(WCHAR));
+    buf[n] = 0;
+    return n;
 }
 
 K32 DWORD K32GetModuleFileNameExA(HANDLE process, HMODULE module, LPSTR buf, DWORD size)
@@ -549,9 +571,12 @@ DWORD k32_nt_device_path(const WCHAR *dos, WCHAR *out, DWORD cap)
 
 K32 DWORD K32GetProcessImageFileNameW(HANDLE process, LPWSTR buf, DWORD size)
 {
-    if (!is_self(process)) { SetLastError(ERROR_ACCESS_DENIED); return 0; }
     WCHAR dos[600], nt[640];
-    if (!GetModuleFileNameW(NULL, dos, 600)) return 0;
+    if (is_self(process)) {
+        if (!GetModuleFileNameW(NULL, dos, 600)) return 0;
+    } else if (!k32_other_image(process, dos, 600)) {
+        return 0;
+    }
     DWORD n = k32_nt_device_path(dos, nt, 640);
     if (!n) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     if (n + 1 > size) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
@@ -604,9 +629,11 @@ typedef struct {
     DWORD dwFlags;
 } THREADENTRY32;
 
+/* this process first, then the other WinBridge processes SystemProcessInformation lists */
+#define SNAP_MAX_PROCS 65
 typedef struct {
     DWORD nproc, nthread, proc_pos, thread_pos;
-    PROCESSENTRY32W proc[1];
+    PROCESSENTRY32W proc[SNAP_MAX_PROCS];
     THREADENTRY32   threads[];
 } snapshot;
 
@@ -623,18 +650,24 @@ K32 HANDLE CreateToolhelp32Snapshot(DWORD flags, DWORD pid)
     if (!s) { k32_free(p); CloseHandle(map); return INVALID_HANDLE_VALUE; }
     memset(s, 0, size);
     if (flags & TH32CS_SNAPPROCESS) {
-        PROCESSENTRY32W *e = &s->proc[0];
-        s->nproc = 1;
-        e->dwSize = sizeof *e;
-        e->th32ProcessID = (DWORD)*(uint64_t *)(p + SPI_PID);
-        e->th32ParentProcessID = (DWORD)*(uint64_t *)(p + SPI_PARENT_PID);
-        e->cntThreads = *(uint32_t *)(p + SPI_THREADS);
-        e->pcPriClassBase = 8;
-        UNICODE_STRING *name = (UNICODE_STRING *)(p + SPI_IMAGE_NAME);
-        DWORD n = name->Length / 2;
-        if (n > 259) n = 259;
-        if (n) memcpy(e->szExeFile, name->Buffer, n * sizeof(WCHAR));
-        e->szExeFile[n] = 0;
+        uint8_t *q = p;
+        for (;;) {
+            PROCESSENTRY32W *e = &s->proc[s->nproc++];
+            e->dwSize = sizeof *e;
+            e->th32ProcessID = (DWORD)*(uint64_t *)(q + SPI_PID);
+            e->th32ParentProcessID = (DWORD)*(uint64_t *)(q + SPI_PARENT_PID);
+            e->cntThreads = *(uint32_t *)(q + SPI_THREADS);
+            if (!e->cntThreads) e->cntThreads = 1;       /* other processes: threads not listed */
+            e->pcPriClassBase = 8;
+            UNICODE_STRING *name = (UNICODE_STRING *)(q + SPI_IMAGE_NAME);
+            DWORD n = name->Length / 2;
+            if (n > 259) n = 259;
+            if (n) memcpy(e->szExeFile, name->Buffer, n * sizeof(WCHAR));
+            e->szExeFile[n] = 0;
+            uint32_t next = *(uint32_t *)q;              /* NextEntryOffset */
+            if (!next || s->nproc >= SNAP_MAX_PROCS) break;
+            q += next;
+        }
     }
     for (DWORD i = 0; i < nthreads; i++) {
         uint8_t *t = p + SPI_SIZE + (size_t)i * STI_SIZE;

@@ -257,11 +257,12 @@ K32 BOOL QueryThreadCycleTime(HANDLE thread, PULONG64 out)
     return TRUE;
 }
 
+DWORD k32_other_image(HANDLE process, WCHAR *out, DWORD cap);   /* thread_ext.c */
+
 K32 BOOL QueryFullProcessImageNameW(HANDLE process, DWORD flags, LPWSTR buf, PDWORD size)
 {
     (void)flags;
-    if (!is_self(process)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
-    DWORD n = GetModuleFileNameW(NULL, buf, *size);
+    DWORD n = is_self(process) ? GetModuleFileNameW(NULL, buf, *size) : k32_other_image(process, buf, *size);
     if (!n || n >= *size) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
     *size = n;
     return TRUE;

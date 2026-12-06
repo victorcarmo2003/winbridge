@@ -166,6 +166,8 @@ int  wb_apc_pending_locked(void);       /* the current thread has user APCs queu
 void wb_timer_destroy(wb_object *t);
 wb_object *wb_thread_find(uint32_t tid);
 void wb_thread_enum_locked(void (*cb)(wb_object *t, void *ctx), void *ctx);   /* live threads; wb_disp_lock held */
+int      wb_other_process_image(int pid, char *win, size_t cap);              /* sysinfo.c: "Z:\\...exe" of another WinBridge process */
+size_t   wb_other_process_image_w(int pid, WCHAR *out, size_t cap);           /* same, UTF-16 */
 NTSTATUS wb_sysinfo_query(ULONG cls, PVOID buf, ULONG len, PULONG ret);       /* sysinfo.c */  /* live thread of this process by id, referenced */
 extern void *wb_rtl_user_thread_start;
 extern __thread const uint64_t *wb_gate_regs;  /* innermost gate frame (gate.S layout), NULL outside services */
