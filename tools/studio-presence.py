@@ -18,10 +18,10 @@ opcionais):
     privacy=on | off   (on: só "Roblox Studio" e o tempo, sem place nem ícone; off: tudo)
     private_places=<placeIds separados por vírgula, sempre mostrados como privacy on>
 Sem client_id (nem WB_DISCORD_CLIENT_ID no ambiente) usa o app "ROBLOX" do próprio Discord
-(363445589247131668), com o ícone dele: o Discord mostra "Jogando ROBLOX", e "Roblox Studio"
-vai na primeira linha, o place na segunda. O Studio não está na base de jogos do Discord,
-então nada o faz contar como jogo para as missões. O modo é relido a cada 5 s, então
-`roblox-studio presence off` ou `privacy on` vale na hora, com o Studio aberto.
+(363445589247131668), mas com o ícone do Roblox Studio: o Discord mostra "Jogando ROBLOX", e
+"Roblox Studio" vai na primeira linha, o place na segunda. O Studio não está na base de jogos
+do Discord, então nada o faz contar como jogo para as missões. O modo é relido a cada 5 s,
+então `roblox-studio presence off` ou `privacy on` vale na hora, com o Studio aberto.
 
 Lê o título da janela pelo hyprctl ("<place> - Roblox Studio") e o placeId do log do
 Studio. Só a biblioteca padrão do Python.
@@ -43,6 +43,9 @@ import uuid
 
 CLASSE = "robloxstudiobeta.exe"
 ROBLOX_APP = "363445589247131668"            # o app "ROBLOX" do Discord
+# ícone do Roblox Studio (arte de 2025), para o app ROBLOX não mostrar a logo do Roblox
+STUDIO_ICON = ("https://upload.wikimedia.org/wikipedia/commons/thumb/e/ee/"
+               "Roblox_Studio_icon_2025.svg/500px-Roblox_Studio_icon_2025.svg.png")
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                     "winbridge", "studio-presence.conf")
 
@@ -248,23 +251,6 @@ def place_id(desde):
     return achado if achado and achado != "0" else None
 
 
-_icone_app = {}
-
-
-def icone_app(client_id):
-    """URL https do ícone de um app do Discord (None sem rede)"""
-    if client_id not in _icone_app:
-        try:
-            req = urllib.request.Request(f"https://discord.com/api/v9/applications/{client_id}/rpc",
-                                         headers={"User-Agent": "studio-presence"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                h = json.load(r).get("icon")
-        except (OSError, ValueError):
-            return None
-        _icone_app[client_id] = h and f"https://cdn.discordapp.com/app-icons/{client_id}/{h}.png?size=512"
-    return _icone_app[client_id]
-
-
 _icones = {}
 
 
@@ -318,7 +304,7 @@ def main():
             d.fechar()
             d.client_id, ultimo = c["client_id"], None
         roblox = c["client_id"] == ROBLOX_APP
-        large = c.get("large_image") or (icone_app(ROBLOX_APP) if roblox else None) or "studio"
+        large = c.get("large_image") or (STUDIO_ICON if roblox else None) or "studio"
         modo = "off" if c.get("enabled", "yes") == "no" else ("minimal" if privacidade(c) else "full")
         titulo, _ = j
         nome = nome_place(titulo)
