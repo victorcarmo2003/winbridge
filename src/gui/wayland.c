@@ -120,7 +120,6 @@ static uint32_t wm_base_version;
 static struct wl_seat *seat;
 static struct wl_pointer *pointer;
 static struct wl_keyboard *keyboard;
-static struct wl_output *output;
 static struct zxdg_decoration_manager_v1 *deco_mgr;
 static struct wp_viewporter *viewporter;
 static struct wp_fractional_scale_manager_v1 *fscale_mgr;
@@ -129,6 +128,20 @@ static struct wl_data_device *data_device;
 static struct wl_cursor_theme *cursor_theme;
 static struct wl_surface *cursor_surface;
 static wb_screen_info screen = { 1920, 1080, 60000, 1, 0, 0, "", 0 };
+
+/* Wayland outputs are all tracked: Windows sees one screen, the fastest one. */
+#define MAX_OUTPUTS 8
+typedef struct {
+    struct wl_output *o;
+    uint32_t global_name;
+    int32_t  pw, ph;
+    char     name[64];
+    int32_t  scale;
+    int32_t  w, h, refresh_mhz;
+    int      has_mode;
+} wl_output_state;
+static wl_output_state outs[MAX_OUTPUTS];
+static int nouts;
 static uint32_t input_serial;      /* last input event: selection, popups */
 static uint32_t button_serial;     /* last button press: interactive move/resize */
 static surf *surfaces;
@@ -157,13 +170,17 @@ static void frac_preferred(void *data, struct wp_fractional_scale_v1 *f, uint32_
 }
 static const struct wp_fractional_scale_v1_listener frac_listener = { frac_preferred };
 
-/* the integer fallback: the surface entered an output (only one is bound) */
+static int out_index(struct wl_output *o);
+
+/* the integer fallback: the surface entered an output */
 static void surf_enter(void *data, struct wl_surface *ws, struct wl_output *o)
 {
-    (void)ws; (void)o;
+    (void)ws;
     surf *s = data;
     if (s->fscale || s->kind == WB_SURF_POPUP) return;
-    int sc = (screen.scale > 0 ? screen.scale : 1) * 120;
+    int i = out_index(o);
+    int scale = i >= 0 ? outs[i].scale : 0;
+    int sc = (scale > 0 ? scale : (screen.scale > 0 ? screen.scale : 1)) * 120;
     if (s->pscale == sc) return;
     s->pscale = sc;
     host->scale(s->win, sc);
@@ -913,40 +930,87 @@ static void seat_caps(void *d, struct wl_seat *s, uint32_t caps)
 static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
 static const struct wl_seat_listener seat_listener = { seat_caps, seat_name };
 
-/* each output's geometry, kept until its mode says whether it is the screen */
-static struct { struct wl_output *o; int32_t pw, ph; char name[64]; } outs[8];
+/* each output's geometry and current mode; the screen is the fastest one */
+static int out_index(struct wl_output *o)
+{
+    for (int i = 0; i < nouts; i++) if (outs[i].o == o) return i;
+    return -1;
+}
+
+static int out_slot(struct wl_output *o)
+{
+    int i = out_index(o);
+    if (i >= 0) return i;
+    if (nouts >= MAX_OUTPUTS) return -1;
+    i = nouts++;
+    memset(&outs[i], 0, sizeof outs[i]);
+    outs[i].o = o;
+    outs[i].scale = 1;
+    return i;
+}
+
+/* Windows sees one screen: the output with the highest refresh rate. Programs
+ * cap their frame rate to it (Roblox Studio ran at 60 on a 144 Hz monitor when
+ * a 60 Hz second monitor was reported). Call with `lock` held. */
+static void screen_update(void)
+{
+    int best = -1;
+    for (int i = 0; i < nouts; i++) {
+        if (!outs[i].has_mode || outs[i].w <= 0 || outs[i].h <= 0) continue;
+        if (best < 0 || outs[i].refresh_mhz > outs[best].refresh_mhz) best = i;
+    }
+    if (best < 0) return;
+    const wl_output_state *b = &outs[best];
+    screen.width = b->w;
+    screen.height = b->h;
+    if (b->refresh_mhz > 0) screen.refresh_mhz = b->refresh_mhz;
+    screen.phys_w_mm = b->pw;
+    screen.phys_h_mm = b->ph;
+    screen.scale = b->scale > 0 ? b->scale : 1;
+    snprintf(screen.name, sizeof screen.name, "%s", b->name);
+}
 
 static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sub,
                          const char *make, const char *model, int32_t tr)
 {
     (void)d; (void)x; (void)y; (void)sub; (void)make; (void)tr;
-    int i;
-    for (i = 0; i < 8 && outs[i].o && outs[i].o != o; i++) {}
-    if (i == 8) i = 7;
-    outs[i].o = o;
-    outs[i].pw = pw;
-    outs[i].ph = ph;
-    snprintf(outs[i].name, sizeof outs[i].name, "%s", model ? model : "");
+    pthread_mutex_lock(&lock);
+    int i = out_slot(o);
+    if (i >= 0) {
+        outs[i].pw = pw;
+        outs[i].ph = ph;
+        snprintf(outs[i].name, sizeof outs[i].name, "%s", model ? model : "");
+        screen_update();
+    }
+    pthread_mutex_unlock(&lock);
 }
 static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t r)
 {
     (void)d;
-    /* one screen for Windows: the output with the highest refresh rate (programs cap
-     * their frame rate to it: Roblox Studio ran at 60 on a 144 Hz monitor because a
-     * 60 Hz second monitor was announced last) */
-    if ((flags & WL_OUTPUT_MODE_CURRENT) && (r <= 0 || r >= screen.refresh_mhz || !screen.width)) {
-        screen.width = w; screen.height = h;
-        if (r > 0) screen.refresh_mhz = r;
-        for (int i = 0; i < 8; i++)
-            if (outs[i].o == o) {
-                screen.phys_w_mm = outs[i].pw;
-                screen.phys_h_mm = outs[i].ph;
-                snprintf(screen.name, sizeof screen.name, "%s", outs[i].name);
-            }
+    if (!(flags & WL_OUTPUT_MODE_CURRENT)) return;
+    pthread_mutex_lock(&lock);
+    int i = out_slot(o);
+    if (i >= 0) {
+        outs[i].w = w;
+        outs[i].h = h;
+        outs[i].refresh_mhz = r > 0 ? r : 0;
+        outs[i].has_mode = 1;
+        screen_update();
     }
+    pthread_mutex_unlock(&lock);
 }
 static void out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
-static void out_scale(void *d, struct wl_output *o, int32_t f) { (void)d; (void)o; screen.scale = f > 0 ? f : 1; }
+static void out_scale(void *d, struct wl_output *o, int32_t f)
+{
+    (void)d;
+    pthread_mutex_lock(&lock);
+    int i = out_slot(o);
+    if (i >= 0) {
+        outs[i].scale = f > 0 ? f : 1;
+        screen_update();
+    }
+    pthread_mutex_unlock(&lock);
+}
 static const struct wl_output_listener output_listener = { out_geometry, out_mode, out_done, out_scale };
 
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver)
@@ -965,9 +1029,14 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
     } else if (!strcmp(iface, wl_seat_interface.name) && !seat) {
         seat = wl_registry_bind(r, name, &wl_seat_interface, ver < 5 ? ver : 5);
         wl_seat_add_listener(seat, &seat_listener, NULL);
-    } else if (!strcmp(iface, wl_output_interface.name) && !output) {
-        output = wl_registry_bind(r, name, &wl_output_interface, ver < 2 ? ver : 2);
-        wl_output_add_listener(output, &output_listener, NULL);
+    } else if (!strcmp(iface, wl_output_interface.name)) {
+        struct wl_output *o = wl_registry_bind(r, name, &wl_output_interface, ver < 2 ? ver : 2);
+        pthread_mutex_lock(&lock);
+        int i = out_slot(o);
+        if (i >= 0) outs[i].global_name = name;
+        pthread_mutex_unlock(&lock);
+        if (i < 0) wl_output_destroy(o);
+        else wl_output_add_listener(o, &output_listener, NULL);
     } else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name))
         deco_mgr = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
     else if (!strcmp(iface, wp_viewporter_interface.name))
@@ -981,7 +1050,19 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
     else if (!strcmp(iface, wl_data_device_manager_interface.name))
         ddm = wl_registry_bind(r, name, &wl_data_device_manager_interface, ver < 3 ? ver : 3);
 }
-static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
+static void reg_remove(void *d, struct wl_registry *r, uint32_t name)
+{
+    (void)d; (void)r;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < nouts; i++) {
+        if (outs[i].global_name != name) continue;
+        wl_output_destroy(outs[i].o);
+        outs[i] = outs[--nouts];
+        screen_update();
+        break;
+    }
+    pthread_mutex_unlock(&lock);
+}
 static const struct wl_registry_listener registry_listener = { reg_global, reg_remove };
 
 /* ---------------- event thread ---------------- */

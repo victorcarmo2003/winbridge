@@ -148,7 +148,7 @@ O Qt desenha tudo sozinho: o que ele pede ao Windows é janela, recorte, mouse, 
 ### Clipboard e monitores
 
 - **Clipboard.** `wl_data_device`, só texto (UTF-8). O `user32` guarda os formatos do processo e sintetiza `CF_TEXT`/`CF_OEMTEXT`/`CF_UNICODETEXT` entre si. `RegisterClipboardFormat` e listeners funcionam.
-- **Monitores.** Um monitor (`0x10001`) com o tamanho e a taxa reais do `wl_output`: `MonitorFromWindow/Point/Rect`, `GetMonitorInfo`, `EnumDisplayMonitors`, `EnumDisplaySettings`, `EnumDisplayDevices`.
+- **Monitores.** Um monitor (`0x10001`) com o tamanho, a taxa e o nome reais da saída Wayland mais rápida entre as que estão ligadas (é a taxa que os programas usam como limite de quadros): `MonitorFromWindow/Point/Rect`, `GetMonitorInfo`, `EnumDisplayMonitors`, `EnumDisplaySettings`, `EnumDisplayDevices`. Todas as `wl_output` são acompanhadas, não só a primeira do registry.
 
 ### gdi32
 
